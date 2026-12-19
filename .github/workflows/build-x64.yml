@@ -1,0 +1,45 @@
+name: build-x64
+# Builds the MPB engine for Windows x64 in ~16 chained stages (each GitHub runner has a 6 hour limit),
+# then publishes the zip as a GitHub release that the MPB app downloads.
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - '*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-x64-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: ./.github/workflows/reusable-build.yml
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download package
+        uses: actions/download-artifact@v4
+        with:
+          name: chromium
+          path: dist
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ls -la dist
+          version="$(cat ungoogled-chromium/chromium_version.txt 2>/dev/null || true)"
+          if [ -z "$version" ]; then version="$(ls dist | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | head -1)"; fi
+          if [ "${{ github.ref_type }}" = "tag" ]; then tag="${{ github.ref_name }}"; else tag="${version}-mpb.${{ github.run_number }}"; fi
+          (cd dist && sha256sum * > SHA256SUMS.txt)
+          gh release create "$tag" dist/* --title "MPB engine $tag" \
+            --notes "Chromium ${version} with the fingerprint-chromium patch stack and MPB patches (see patches/mpb). Install from the MPB app: Settings > Engine." \
+            --target "${{ github.sha }}"

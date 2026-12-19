@@ -1,0 +1,226 @@
+diff --git a/chrome/app/chrome_main_delegate.cc b/chrome/app/chrome_main_delegate.cc
+index d683cdd..e7a9e0f 100644
+--- a/chrome/app/chrome_main_delegate.cc
++++ b/chrome/app/chrome_main_delegate.cc
+@@ -80,6 +80,7 @@
+ #include "components/startup_metric_utils/common/startup_metric_utils.h"
+ #include "components/variations/service/variations_network_clock.h"
+ #include "components/variations/variations_ids_provider.h"
++#include "components/ungoogled/mpb_fingerprint_config.h"
+ #include "components/version_info/channel.h"
+ #include "components/version_info/version_info.h"
+ #include "content/public/app/initialize_mojo_core.h"
+@@ -1054,6 +1055,14 @@ std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
+   ash::BootTimesRecorder::Get()->SaveChromeMainStats();
+ #endif
+ 
++  // MPB: expand the profile's fingerprint config into switches before any
++  // child process is created. Only the browser process has no --type switch.
++  if (!base::CommandLine::ForCurrentProcess()->HasSwitch("type") &&
++      !mpb::ApplyFingerprintConfig(base::CommandLine::ForCurrentProcess())) {
++    // Never fall back to the machine's real identity.
++    return 1;
++  }
++
+   const base::CommandLine& command_line =
+       *base::CommandLine::ForCurrentProcess();
+ 
+diff --git a/components/ungoogled/mpb_fingerprint_config.h b/components/ungoogled/mpb_fingerprint_config.h
+new file mode 100644
+index 0000000..d18c088
+--- /dev/null
++++ b/components/ungoogled/mpb_fingerprint_config.h
+@@ -0,0 +1,134 @@
++// Copyright 2026 The MPB Authors. Use of this source code is governed by a
++// BSD-style license that can be found in the LICENSE file.
++//
++// MPB fingerprint config core.
++//
++// The launcher writes one JSON file per profile and starts the engine with
++//   --mpb-fp-config=<path>
++// Early in browser-process startup (ChromeMainDelegate::BasicStartupComplete)
++// the file is read once and expanded into the fingerprint switches the patch
++// stack already understands. RenderProcessHostImpl then propagates those
++// switches to every renderer, so renderers never touch the file and the
++// sandbox stays intact. Switches given explicitly on the command line win.
++//
++// Header-only on purpose: it is included from one translation unit and needs
++// no new BUILD.gn target.
++
++#ifndef COMPONENTS_UNGOOGLED_MPB_FINGERPRINT_CONFIG_H_
++#define COMPONENTS_UNGOOGLED_MPB_FINGERPRINT_CONFIG_H_
++
++#include <optional>
++#include <string>
++
++#include "base/command_line.h"
++#include "base/files/file_path.h"
++#include "base/files/file_util.h"
++#include "base/json/json_reader.h"
++#include "base/logging.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_util.h"
++#include "base/values.h"
++#include "components/ungoogled/mpb_switches.h"
++
++namespace mpb {
++
++namespace internal {
++
++inline void SetIfAbsent(base::CommandLine* cl,
++                        const char* name,
++                        const std::string& value) {
++  if (!value.empty() && !cl->HasSwitch(name)) {
++    cl->AppendSwitchASCII(name, value);
++  }
++}
++
++inline void SetString(base::CommandLine* cl,
++                      const base::DictValue& d,
++                      const char* key,
++                      const char* name) {
++  if (const std::string* v = d.FindString(key)) {
++    // Values become command-line switches; refuse anything that could smuggle
++    // in another switch.
++    if (base::IsStringASCII(*v) && v->find_first_of(" \t\r\n\"") ==
++                                       std::string::npos) {
++      SetIfAbsent(cl, name, *v);
++    }
++  }
++}
++
++inline void SetInt(base::CommandLine* cl,
++                   const base::DictValue& d,
++                   const char* key,
++                   const char* name) {
++  if (std::optional<int> v = d.FindInt(key); v && *v > 0) {
++    SetIfAbsent(cl, name, base::NumberToString(*v));
++  }
++}
++
++}  // namespace internal
++
++// Expands --mpb-fp-config into fingerprint switches. Browser process only.
++// Returns false if the switch is present but the file is missing or invalid;
++// the caller should then refuse to start rather than run with a real identity.
++inline bool ApplyFingerprintConfig(base::CommandLine* cl) {
++  if (!cl->HasSwitch(kMpbFpConfig)) {
++    return true;
++  }
++  const base::FilePath path = cl->GetSwitchValuePath(kMpbFpConfig);
++  std::string json;
++  if (!base::ReadFileToStringWithMaxSize(path, &json, 64 * 1024)) {
++    LOG(ERROR) << "mpb: cannot read fingerprint config " << path;
++    return false;
++  }
++  std::optional<base::DictValue> parsed =
++      base::JSONReader::ReadDict(json, base::JSON_PARSE_RFC);
++  if (!parsed) {
++    LOG(ERROR) << "mpb: fingerprint config is not a JSON object";
++    return false;
++  }
++  const base::DictValue& d = *parsed;
++  using internal::SetInt;
++  using internal::SetString;
++
++  if (std::optional<double> seed = d.FindDouble("seed"); seed && *seed > 0) {
++    internal::SetIfAbsent(
++        cl, "fingerprint",
++        base::NumberToString(static_cast<uint32_t>(*seed)));
++  } else {
++    LOG(ERROR) << "mpb: fingerprint config has no seed";
++    return false;
++  }
++  SetString(cl, d, "platform", "fingerprint-platform");
++  SetString(cl, d, "platform_version", "fingerprint-platform-version");
++  SetString(cl, d, "brand", "fingerprint-brand");
++  SetString(cl, d, "brand_version", "fingerprint-brand-version");
++  SetInt(cl, d, "hardware_concurrency", "fingerprint-hardware-concurrency");
++  SetString(cl, d, "timezone", "timezone");
++  SetString(cl, d, "lang", "lang");
++  SetString(cl, d, "accept_lang", "accept-lang");
++
++  if (const base::ListValue* off = d.FindList("disable_spoofing")) {
++    std::string joined;
++    for (const base::Value& v : *off) {
++      if (v.is_string()) {
++        joined += (joined.empty() ? "" : ",") + v.GetString();
++      }
++    }
++    internal::SetIfAbsent(cl, "disable-spoofing", joined);
++  }
++  if (const base::DictValue* screen = d.FindDict("screen")) {
++    SetInt(cl, *screen, "width", kMpbScreenWidth);
++    SetInt(cl, *screen, "height", kMpbScreenHeight);
++    SetInt(cl, *screen, "avail_width", kMpbScreenAvailWidth);
++    SetInt(cl, *screen, "avail_height", kMpbScreenAvailHeight);
++  }
++  if (std::optional<double> mem = d.FindDouble("device_memory");
++      mem && *mem > 0) {
++    internal::SetIfAbsent(cl, kMpbDeviceMemory, base::NumberToString(*mem));
++  }
++  return true;
++}
++
++}  // namespace mpb
++
++#endif  // COMPONENTS_UNGOOGLED_MPB_FINGERPRINT_CONFIG_H_
+diff --git a/components/ungoogled/mpb_switches.h b/components/ungoogled/mpb_switches.h
+new file mode 100644
+index 0000000..800447e
+--- /dev/null
++++ b/components/ungoogled/mpb_switches.h
+@@ -0,0 +1,37 @@
++// Copyright 2026 The MPB Authors. Use of this source code is governed by a
++// BSD-style license that can be found in the LICENSE file.
++//
++// MPB switch names and a tiny reader usable from any process (Blink included).
++// Kept separate from mpb_fingerprint_config.h so renderer code does not pull
++// in file or JSON APIs.
++
++#ifndef COMPONENTS_UNGOOGLED_MPB_SWITCHES_H_
++#define COMPONENTS_UNGOOGLED_MPB_SWITCHES_H_
++
++#include "base/command_line.h"
++#include "base/strings/string_number_conversions.h"
++
++namespace mpb {
++
++inline constexpr char kMpbFpConfig[] = "mpb-fp-config";
++inline constexpr char kMpbScreenWidth[] = "mpb-screen-width";
++inline constexpr char kMpbScreenHeight[] = "mpb-screen-height";
++inline constexpr char kMpbScreenAvailWidth[] = "mpb-screen-avail-width";
++inline constexpr char kMpbScreenAvailHeight[] = "mpb-screen-avail-height";
++inline constexpr char kMpbDeviceMemory[] = "mpb-device-memory";
++
++// Reads an integer override in any process (renderers get the switches by
++// propagation). Returns 0 when absent or invalid.
++inline int IntOverride(const char* name) {
++  const base::CommandLine* cl = base::CommandLine::ForCurrentProcess();
++  int v = 0;
++  if (cl->HasSwitch(name) &&
++      base::StringToInt(cl->GetSwitchValueASCII(name), &v) && v > 0) {
++    return v;
++  }
++  return 0;
++}
++
++}  // namespace mpb
++
++#endif  // COMPONENTS_UNGOOGLED_MPB_SWITCHES_H_
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index e150c1a..9e1985d 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -3787,6 +3787,11 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+       switches::kFingerprintPlatformVersion,
+       switches::kFingerprintLocation,
+       switches::kFingerprintTimezone,
++      "mpb-screen-width",
++      "mpb-screen-height",
++      "mpb-screen-avail-width",
++      "mpb-screen-avail-height",
++      "mpb-device-memory",
+       switches::kForceDeviceScaleFactor,
+       switches::kForceDisplayColorProfile,
+       switches::kForceHighContrast,

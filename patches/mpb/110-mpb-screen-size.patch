@@ -1,0 +1,50 @@
+diff --git a/third_party/blink/renderer/core/frame/screen.cc b/third_party/blink/renderer/core/frame/screen.cc
+index 69ffc2b..4584a1c 100644
+--- a/third_party/blink/renderer/core/frame/screen.cc
++++ b/third_party/blink/renderer/core/frame/screen.cc
+@@ -29,6 +29,7 @@
+ #include "third_party/blink/renderer/core/frame/screen.h"
+ 
+ #include "base/numerics/safe_conversions.h"
++#include "components/ungoogled/mpb_switches.h"
+ #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-blink.h"
+ #include "third_party/blink/renderer/core/event_target_names.h"
+ #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+@@ -81,12 +82,18 @@ bool Screen::AreWebExposedScreenPropertiesEqual(
+ int Screen::height() const {
+   if (!DomWindow())
+     return 0;
++  if (int v = mpb::IntOverride(mpb::kMpbScreenHeight)) {
++    return v;
++  }
+   return GetRect(/*available=*/false).height();
+ }
+ 
+ int Screen::width() const {
+   if (!DomWindow())
+     return 0;
++  if (int v = mpb::IntOverride(mpb::kMpbScreenWidth)) {
++    return v;
++  }
+   return GetRect(/*available=*/false).width();
+ }
+ 
+@@ -124,12 +131,18 @@ int Screen::availTop() const {
+ int Screen::availHeight() const {
+   if (!DomWindow())
+     return 0;
++  if (int v = mpb::IntOverride(mpb::kMpbScreenAvailHeight)) {
++    return v;
++  }
+   return GetRect(/*available=*/true).height();
+ }
+ 
+ int Screen::availWidth() const {
+   if (!DomWindow())
+     return 0;
++  if (int v = mpb::IntOverride(mpb::kMpbScreenAvailWidth)) {
++    return v;
++  }
+   return GetRect(/*available=*/true).width();
+ }
+ 
