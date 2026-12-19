@@ -1,4 +1,4 @@
-﻿name: Prepare Build Environment
+name: Prepare Build Environment
 description: Checkout sources, set up Python, copy workspace, and install stage dependencies
 inputs:
   python-version:
@@ -12,6 +12,15 @@ runs:
       uses: actions/checkout@v4
       with:
         submodules: recursive
+
+    - name: Fetch base engine source (when uploaded without the submodule)
+      shell: bash
+      run: |
+        if [ ! -f ungoogled-chromium/utils/patches.py ]; then
+          rm -rf ungoogled-chromium
+          git clone --filter=blob:none https://github.com/adryfish/fingerprint-chromium.git ungoogled-chromium
+          git -C ungoogled-chromium checkout 13b89eae304123f0710f2d33fd0816a2f61d7ffc
+        fi
 
     - name: Set up Python ${{ inputs.python-version }}
       uses: actions/setup-python@v6
