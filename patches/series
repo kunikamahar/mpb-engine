@@ -24,3 +24,4 @@ ungoogled-chromium/windows/windows-fix-unsupported-llvm-flags.patch
 mpb/100-mpb-fingerprint-config-core.patch
 mpb/110-mpb-screen-size.patch
 mpb/120-mpb-device-memory.patch
+mpb/130-mpb-media-queries.patch
